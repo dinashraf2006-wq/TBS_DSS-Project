@@ -1,54 +1,49 @@
-"""Analytic Hierarchy Process (AHP) calculation engine for TBS Site Selection DSS."""
-
-from typing import Dict, Any
+"""Validated Analytic Hierarchy Process calculations."""
 import numpy as np
 from data import SAATY_RI
 
-
-def enforce_reciprocity(upper_matrix: np.ndarray) -> np.ndarray:
-    """Ensure diagonal = 1 and lower triangle is reciprocal (a_ji = 1 / a_ij)."""
-    mat = np.array(upper_matrix, dtype=float).copy()
-    n = mat.shape[0]
+def enforce_reciprocity(matrix):
+    a = np.asarray(matrix, dtype=float).copy()
+    if a.ndim != 2 or a.shape[0] != a.shape[1]:
+        raise ValueError("The pairwise comparison matrix must be square.")
+    n = a.shape[0]
+    if n < 1:
+        raise ValueError("At least one criterion is required.")
+    if not np.isfinite(a).all():
+        raise ValueError("All pairwise values must be finite numbers.")
     for i in range(n):
-        mat[i, i] = 1.0
+        a[i, i] = 1.0
         for j in range(i + 1, n):
-            val = mat[i, j]
-            if val <= 0:
-                raise ValueError(f"Pairwise value at ({i + 1}, {j + 1}) must be > 0.")
-            mat[j, i] = 1.0 / val
-    return mat
+            value = a[i, j]
+            if value <= 0:
+                raise ValueError(f"Comparison ({i+1}, {j+1}) must be greater than zero.")
+            if value < 1/9 - 1e-9 or value > 9 + 1e-9:
+                raise ValueError("Pairwise comparisons must be between 1/9 and 9.")
+            a[j, i] = 1.0 / value
+    return a
 
-
-def calculate_ahp(pairwise_matrix: np.ndarray) -> Dict[str, Any]:
-    """Run full AHP: column normalization, priority weights, lambda_max, CI, and CR."""
-    A = enforce_reciprocity(pairwise_matrix)
-    n = A.shape[0]
-
-    col_sums = A.sum(axis=0)
-    normalized_matrix = A / col_sums
-    weights = normalized_matrix.mean(axis=1)
-
-    weighted_sum = A @ weights
+def calculate_ahp(pairwise_matrix):
+    a = enforce_reciprocity(pairwise_matrix)
+    n = a.shape[0]
+    if n > 10:
+        raise ValueError("Saaty RI values are supported for up to 10 criteria.")
+    col_sums = a.sum(axis=0)
+    normalized = a / col_sums
+    weights = normalized.mean(axis=1)
+    weights = weights / weights.sum()
+    weighted_sum = a @ weights
     consistency_vector = weighted_sum / weights
-    lambda_max = float(np.mean(consistency_vector))
-
+    lambda_max = float(consistency_vector.mean())
     if n <= 2:
-        ci, ri, cr = 0.0, 0.0, 0.0
+        ci = ri = cr = 0.0
     else:
-        ci = (lambda_max - n) / (n - 1)
-        ri = SAATY_RI.get(n, 1.49)
-        cr = ci / ri if ri > 0 else 0.0
-
+        ri = SAATY_RI[n]
+        ci = max(0.0, (lambda_max - n) / (n - 1))
+        cr = ci / ri if ri else 0.0
     return {
-        "pairwise_matrix": A,
-        "col_sums": col_sums,
-        "normalized_matrix": normalized_matrix,
-        "weights": weights,
-        "weighted_sum": weighted_sum,
-        "consistency_vector": consistency_vector,
-        "lambda_max": lambda_max,
-        "ci": float(ci),
-        "ri": float(ri),
-        "cr": float(cr),
-        "is_consistent": bool(cr < 0.10),
+        "pairwise_matrix": a, "col_sums": col_sums,
+        "normalized_matrix": normalized, "weights": weights,
+        "weighted_sum": weighted_sum, "consistency_vector": consistency_vector,
+        "lambda_max": lambda_max, "ci": float(ci), "ri": float(ri),
+        "cr": float(cr), "is_consistent": bool(cr < 0.10),
     }
